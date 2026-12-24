@@ -1,0 +1,14 @@
+{
+  "name": "Trendsetter",
+  "short_name": "Trendsetter",
+  "start_url": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#1b1236",
+  "theme_color": "#1b1236",
+  "icons": [
+    { "src": "art3d/icon-180.png", "sizes": "180x180", "type": "image/png" },
+    { "src": "art3d/icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "icon.svg", "sizes": "any", "type": "image/svg+xml" }
+  ]
+}

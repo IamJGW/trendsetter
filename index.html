@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="theme-color" content="#1b1236">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>Trendsetter</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="art3d/icon-180.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="app">
+  <header class="top">
+    <div class="score">
+      <div class="hype"><img id="hypeIcon" class="hype-ic" src="art3d/pic-hype.webp" alt="" draggable="false" onerror="this.remove()"><span id="hype">0</span><small>Hype</small></div>
+      <div class="hps"><span id="hps">0</span> per second</div>
+    </div>
+    <button id="rankChip" class="chip" aria-label="Taste Rank"><img class="chip-ic" src="art3d/pic-crown.webp" alt="" draggable="false" onerror="this.remove()"><span id="rankName">Newcomer</span><i id="rankBar"></i></button>
+    <button id="mute" class="iconbtn" aria-label="Sound">🔊</button>
+  </header>
+
+  <div id="effects" class="effects"></div>
+
+  <section class="stage">
+    <div class="streak" id="streak">
+      <div class="sbar"><i id="streakFill"></i><b id="streakClock"></b></div>
+      <span id="streakTxt">Streak 0</span>
+    </div>
+    <h2 id="question">Tap the one you like better</h2>
+    <div id="pics" class="pics"></div>
+  </section>
+
+  <nav class="tabs" id="tabs">
+    <button data-tab="shop" class="on">Shop<em id="badge-shop"></em></button>
+    <button data-tab="upgrades">Upgrades<em id="badge-upgrades"></em></button>
+    <button data-tab="trophies">Trophies<em id="badge-trophies"></em></button>
+    <button data-tab="more">More<em id="badge-more"></em></button>
+  </nav>
+  <section id="panel" class="panel"></section>
+</div>
+
+<div id="fx" class="fx" aria-hidden="true"></div>
+<div id="toasts" class="toasts" aria-live="polite"></div>
+<div id="overlay" class="overlay hidden"></div>
+
+<script type="module" src="ui.js"></script>
+</body>
+</html>
