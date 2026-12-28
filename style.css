@@ -86,8 +86,8 @@ button { font: inherit; color: inherit; background: none; border: 0; cursor: poi
 .tabs { display: flex; gap: 4px; margin: 14px 0 0; position: sticky; top: 0; z-index: 2; background: var(--bg1); border-radius: 14px 14px 0 0; padding: 4px; }
 .tabs button { flex: 1; padding: 9px 2px; border-radius: 10px; font-weight: 700; font-size: 14px; color: var(--dim); position: relative; }
 .tabs button.on { background: rgba(255,255,255,.12); color: #fff; }
-.tabs em { position: absolute; top: 2px; right: 6px; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: var(--pink);
-  color: #fff; font: 800 11px/18px -apple-system, sans-serif; display: none; }
+.tabs em { position: absolute; top: -4px; right: -1px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px; background: var(--pink);
+  color: #fff; font: 800 11px/16px -apple-system, sans-serif; display: none; }
 .tabs em.show { display: inline-block; }
 .panel { flex: 1; background: var(--panel); border-radius: 0 0 14px 14px; padding: 8px 8px calc(16px + env(safe-area-inset-bottom)); margin-bottom: 10px; min-height: 300px; }
 .qty { display: flex; gap: 6px; justify-content: flex-end; margin: 2px 2px 8px; }
