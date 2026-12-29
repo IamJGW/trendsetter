@@ -2,7 +2,7 @@
 import * as G from './game.js';
 import { BUILDINGS, UPGRADES, ACHIEVEMENTS, RANKS, RULES as R } from './content.js';
 import { drawPair, gridColours, draw } from './art.js';
-import { pic, sparkPic, preload } from './art3d.js';
+import { pic, sparkPic, preload, pairUrls, pickImg, pairReady, fetchPairs, pictureFailed } from './art3d.js';
 
 const KEY = 'trendsetter-save-v1';
 const $ = id => document.getElementById(id);
@@ -23,33 +23,124 @@ function save() {
 }
 
 // ---------- sound ----------
-let ac = null;
-function audio() {
-  if (st.opts.muted) return null;
-  if (!ac) { try { ac = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { return null; } }
-  if (ac.state === 'suspended') ac.resume();
-  return ac;
-}
-function tone(freq, dur = 0.08, type = 'triangle', vol = 0.12, when = 0, slide = 0) {
-  const a = audio(); if (!a) return;
-  const t = a.currentTime + when;
-  const o = a.createOscillator(), g = a.createGain();
-  o.type = type; o.frequency.setValueAtTime(freq, t);
-  if (slide) o.frequency.exponentialRampToValueAtTime(freq * slide, t + dur);
-  g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(vol, t + 0.008); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
-  o.connect(g).connect(a.destination); o.start(t); o.stop(t + dur + 0.02);
-}
+// Everything is made here from sine and triangle waves; no files. All notes come from one scale (C major pentatonic),
+// so sounds that overlap still agree. Path: note -> master volume -> compressor -> ceiling -> speaker.
 const PENTA = [0, 2, 4, 7, 9];
-const noteOf = step => 330 * Math.pow(2, (Math.floor(step / 5) * 12 + PENTA[step % 5]) / 12);
-const sfx = {
-  pick: s => tone(noteOf(Math.min(s, 14)), 0.09, 'triangle', 0.11),
-  buy: () => { tone(660, 0.07, 'square', 0.05); tone(990, 0.1, 'square', 0.05, 0.05); },
-  right: () => { tone(880, 0.08, 'sine', 0.13); tone(1320, 0.14, 'sine', 0.12, 0.07); },
-  wrong: () => tone(160, 0.22, 'sawtooth', 0.07, 0, 0.6),
-  viral: () => [523, 659, 784, 1047, 1319].forEach((f, i) => tone(f, 0.16, 'triangle', 0.1, i * 0.06)),
-  rank: () => [392, 523, 659, 784].forEach((f, i) => tone(f, 0.25, 'sine', 0.12, i * 0.1)),
-  ach: () => { tone(784, 0.1, 'sine', 0.1); tone(1175, 0.18, 'sine', 0.1, 0.08); },
-};
+const noteOf = step => 261.63 * Math.pow(2, (Math.floor(step / 5) * 12 + PENTA[step % 5]) / 12);   // step 0 = middle C
+const TOP_NOTE = 12;                      // the pick sound stops rising here (a high E)
+const WANDER = [12, 10, 11, 9, 12, 11, 10, 11];   // and then strolls among the top notes, so a long streak is not one beep
+export const pickStep = streak => streak <= TOP_NOTE + 1 ? Math.max(0, streak - 1) : WANDER[(streak - TOP_NOTE - 2) % WANDER.length];
+// Set with tools/soundcheck.py and the owner's audio check (29 Dec 2026): at 2.8 the big moments (rank-up, rebrand, a pile-up)
+// measure about -14 LUFS, fast play about -17, true peak -2.5 dB, nothing clips. Higher gains under 1 dB more and starts to squash.
+const VOLUME = 2.8;
+const CEILING = 0.8;                      // no sample leaves louder than this (about -2 dB)
+function ceilingCurve() {                 // straight up to 0.55, then bends gently towards the ceiling
+  const n = 2049, c = new Float32Array(n), knee = 0.55, room = CEILING - knee;
+  for (let i = 0; i < n; i++) {
+    const x = i / (n - 1) * 2 - 1, v = Math.abs(x);
+    c[i] = Math.sign(x) * (v <= knee ? v : knee + room * Math.tanh((v - knee) / room));
+  }
+  return c;
+}
+// Works on the live context and on an offline one (the sound check renders the same code to a file).
+export function buildSound(a) {
+  const master = a.createGain(), squeeze = a.createDynamicsCompressor(), top = a.createWaveShaper();
+  master.gain.value = VOLUME;
+  squeeze.threshold.value = -16; squeeze.knee.value = 12; squeeze.ratio.value = 6; squeeze.attack.value = 0.003; squeeze.release.value = 0.18;
+  top.curve = ceilingCurve();
+  master.connect(squeeze); squeeze.connect(top); top.connect(a.destination);
+  let busy = [], turn = 0, hiss = null;
+  const env = (t, dur, vol, attack) => {  // starts and ends at silence, so nothing clicks
+    const g = a.createGain();
+    g.gain.setValueAtTime(0, t);
+    g.gain.linearRampToValueAtTime(vol, t + attack);
+    g.gain.exponentialRampToValueAtTime(vol * 0.02, t + dur - 0.015);
+    g.gain.linearRampToValueAtTime(0, t + dur);
+    g.connect(master);
+    return g;
+  };
+  const wave = (f, t, dur, vol, type, to, attack) => {
+    const o = a.createOscillator();
+    o.type = type;
+    o.frequency.setValueAtTime(f, t);
+    if (to) o.frequency.exponentialRampToValueAtTime(to, t + dur);
+    o.connect(env(t, dur, vol, attack)); o.start(t); o.stop(t + dur + 0.02);
+    busy.push(t + dur);
+  };
+  // One soft bell: the note, and a quieter octave above that fades sooner.
+  const bell = (t, step, at, dur, vol, { type = 'sine', shine = 0.22, attack = 0.006 } = {}) => {
+    const f = noteOf(step) * (1 + (Math.random() - 0.5) * 0.004);
+    wave(f, t + at, dur, vol, type, 0, attack);
+    if (shine) wave(f * 2, t + at, dur * 0.55, vol * shine, 'sine', 0, attack);
+  };
+  const breeze = (t, dur, vol, from, to) => {   // filtered noise, for Pick Storm
+    if (!hiss) {
+      hiss = a.createBuffer(1, a.sampleRate, a.sampleRate);
+      const d = hiss.getChannelData(0);
+      for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+    }
+    const s = a.createBufferSource(), f = a.createBiquadFilter();
+    s.buffer = hiss; s.loop = true;
+    f.type = 'bandpass'; f.Q.value = 1.2; f.frequency.setValueAtTime(from, t); f.frequency.exponentialRampToValueAtTime(to, t + dur);
+    s.connect(f); f.connect(env(t, dur, vol, dur * 0.45)); s.start(t); s.stop(t + dur + 0.02);
+    busy.push(t + dur);
+  };
+  const run = (t, steps, gap, dur, vol, o) => steps.forEach((s, i) => bell(t, s, i * gap, dur, vol, o));
+  const sounds = {
+    pick: (t, streak = 1) => bell(t, pickStep(streak), 0, 0.17, 0.2 + Math.random() * 0.03, { type: 'triangle', shine: 0.18 }),
+    buy: t => {
+      const [x, y] = [[3, 5], [4, 6], [5, 8]][turn++ % 3];
+      wave(220, t, 0.09, 0.16, 'sine', 120, 0.005);
+      bell(t, x, 0.02, 0.12, 0.13); bell(t, y, 0.08, 0.2, 0.14);
+    },
+    upgrade: t => { run(t, [5, 7, 8], 0.07, 0.24, 0.14); bell(t, 10, 0.21, 0.42, 0.13); },
+    right: t => { bell(t, 8, 0, 0.16, 0.17); bell(t, 10, 0.08, 0.38, 0.18, { shine: 0.35 }); },
+    wrong: t => { bell(t, 2, 0, 0.16, 0.13, { shine: 0.4, attack: 0.012 }); bell(t, 0, 0.11, 0.26, 0.12, { shine: 0.4, attack: 0.012 }); },
+    arrive: t => run(t, [10, 12, 13, 15], 0.075, 0.34, 0.075, { shine: 0.1, attack: 0.012 }),
+    frenzy: t => { run(t, [5, 6, 7, 8, 9, 10], 0.05, 0.2, 0.14, { type: 'triangle' }); [5, 7, 8, 10].forEach(s => bell(t, s, 0.32, 0.55, 0.08)); },
+    windfall: t => { run(t, [13, 12, 10, 9, 8, 7, 5], 0.055, 0.26, 0.12); bell(t, 0, 0.4, 0.5, 0.14); bell(t, 5, 0.4, 0.6, 0.12); },
+    storm: t => { breeze(t, 0.75, 0.2, 500, 2400); run(t, [8, 10, 8, 10, 11, 12], 0.08, 0.2, 0.11); },
+    ach: t => { bell(t, 7, 0, 0.18, 0.13); bell(t, 9, 0.09, 0.18, 0.13); bell(t, 12, 0.18, 0.45, 0.12); },
+    rank: t => { run(t, [5, 7, 8, 10], 0.11, 0.42, 0.15); [0, 5, 12].forEach(s => bell(t, s, 0.44, 0.8, 0.09)); },
+    rebrand: t => { run(t, [0, 3, 5, 7, 8, 10, 12], 0.12, 0.7, 0.12, { attack: 0.015 }); [0, 5, 8, 15].forEach(s => bell(t, s, 0.86, 1.3, 0.07, { attack: 0.03 })); },
+    lost: t => { bell(t, 4, 0, 0.2, 0.08, { attack: 0.015 }); bell(t, 2, 0.13, 0.32, 0.07, { attack: 0.015 }); },
+  };
+  return {
+    names: Object.keys(sounds), master,
+    play(name, arg, at = a.currentTime + 0.004) {
+      busy = busy.filter(end => end > at);
+      if (busy.length > 28) return false;  // more than enough at once already
+      sounds[name](at, arg);
+      return true;
+    },
+  };
+}
+let ac = null, sound = null, waiting = null;
+// Phones allow sound only from inside a tap, and an iPhone counts the finger lifting, not landing. So every kind of tap
+// tries this until the sound is running; a call or a locked screen can pause it, and the next tap starts it again.
+function unlock() {
+  if (st.opts.muted) return;
+  try {
+    if (!ac) { ac = new (window.AudioContext || window.webkitAudioContext)(); sound = buildSound(ac); }
+    if (ac.state !== 'running') { const p = ac.resume(); if (p && p.then) p.then(playWaiting, () => {}); }
+  } catch (e) { if (!sound) ac = null; }   // no sound on this device: play on without it
+}
+function playWaiting() {
+  const w = waiting; waiting = null;
+  if (w && performance.now() - w.at < 400) sfx(w.name, w.arg);
+}
+function sfx(name, arg) {
+  if (st.opts.muted || !sound) return;
+  try {
+    if (ac.state === 'running') sound.play(name, arg);
+    else waiting = { name, arg, at: performance.now() };   // only the newest one, so they never pile up
+  } catch (e) { /* a sound is never worth stopping play for */ }
+}
+function hushOrWake() {
+  if (!st.opts.muted) { unlock(); if (sound) sound.master.gain.value = VOLUME; sfx('buy'); }
+  else if (sound) sound.master.gain.value = 0;   // sounds already on their way go quiet too
+}
+for (const type of ['pointerdown', 'pointerup', 'touchend', 'click', 'keydown']) document.addEventListener(type, unlock, true);
 const buzz = ms => { if (st.opts.noVibe) return; try { if (navigator.vibrate) navigator.vibrate(ms); } catch (e) { /* not supported */ } };
 
 // ---------- fx ----------
@@ -63,7 +154,7 @@ function floatText(x, y, text, cls = '') {
 function sparks(x, y, n = 18) {
   for (let i = 0; i < n; i++) {
     const el = document.createElement('div');
-    el.className = 'spark'; el.innerHTML = sparkPic(i);
+    el.className = 'spark'; el.innerHTML = season && i % 3 === 0 ? season.icon : sparkPic(i);
     const a = Math.random() * Math.PI * 2, d = 60 + Math.random() * 120;
     el.style.left = `${x}px`; el.style.top = `${y}px`;
     el.style.setProperty('--dx', `${Math.cos(a) * d}px`); el.style.setProperty('--dy', `${Math.sin(a) * d}px`);
@@ -87,8 +178,11 @@ function toast(html, ms = 2600) {
 
 // ---------- the round ----------
 let pair = null, shownAt = 0, busy = false;
+const AHEAD = 10;   // rounds of Blender pictures to fetch early (about 7 pictures)
 function showRound() {
   pair = G.nextPair(st);
+  if (G.isRendered(pair) && !pairReady(pair)) pair = G.drawnInstead(pair);
+  fetchPairs(G.comingUp(st, AHEAD));
   const pics = $('pics');
   const q = $('question');
   q.className = pair.kind === 'sharp' ? 'sharp' : pair.viral ? 'viral' : '';
@@ -99,10 +193,11 @@ function showRound() {
     const cols = gridColours(pair);
     pics.innerHTML = `<div class="grid" style="grid-template-columns:repeat(${pair.size},1fr)">${cols.map((c, i) => `<button data-i="${i}" style="background:${c}" aria-label="tile ${i + 1}"></button>`).join('')}</div>`;
   } else {
-    const svgs = drawPair(pair);
+    const svgs = G.isRendered(pair) ? pairUrls(pair).map(pickImg) : drawPair(pair);
     pics.classList.add(svgs.length === 4 ? 'four' : 'two');
     pics.innerHTML = svgs.map((s, i) => `<button class="pic" data-i="${i}" aria-label="picture ${i + 1}">${s}</button>`).join('');
   }
+  if (pair.viral) sfx('arrive');
   if (st.picks === 0) {
     const hand = document.createElement('div');
     hand.className = 'hint-hand'; hand.textContent = '👆';
@@ -126,24 +221,25 @@ function choose(i, x, y) {
   if (p.kind === 'sharp') {
     if (r.correct) {
       tiles[i].classList.add('right');
-      sfx.right(); buzz(12);
+      sfx('right'); buzz(12);
       floatText(x, y, `Sharp! +${G.fmt(r.gain)}`, 'big good');
     } else {
       tiles[i].classList.add('wrong');
       tiles[p.answer].classList.add('answer');
-      sfx.wrong(); buzz([20, 40, 20]);
+      streakWas = 0;
+      sfx('wrong'); buzz([20, 40, 20]);
       floatText(x, y, 'Missed', '');
       delay = 650;
     }
   } else {
     tiles.forEach((el, k) => el.classList.add(k === i ? 'chosen' : 'dropped'));
-    sfx.pick(r.streak); buzz(6);
+    sfx('pick', r.streak); buzz(6);
     floatText(x, y, `+${G.fmt(r.gain)}`, r.gain >= G.pickValue(st, t) * 5 ? 'big' : '');
     bump();
     if (r.effect) viral(r, x, y);
   }
-  if (r.rankUp) later(() => { sfx.rank(); banner(`${RANKS[G.rank(st)].name}!`, 'New Taste Rank · +10% Hype'); sparks(innerWidth / 2, innerHeight * 0.38, 26); }, 250);
-  r.newAch.forEach((a, k) => later(() => { sfx.ach(); toast(`🏆 <b>${a.name}</b> · ${a.desc} +2% Hype`); }, 300 + k * 400));
+  if (r.rankUp) later(() => { sfx('rank'); banner(`${RANKS[G.rank(st)].name}!`, 'New Taste Rank · +10% Hype'); sparks(innerWidth / 2, innerHeight * 0.38, 26); }, 250);
+  r.newAch.forEach((a, k) => later(() => { sfx('ach'); toast(`🏆 <b>${a.name}</b> · ${a.desc} +2% Hype`); }, 300 + k * 400));
   hints();
   refreshTop();
   later(showRound, delay);
@@ -155,13 +251,19 @@ function bump() {
   el.classList.remove('bump'); void el.offsetWidth; el.classList.add('bump');
 }
 function viral(r, x, y) {
-  sfx.viral(); buzz([30, 30, 60]);
+  sfx(r.effect); buzz([30, 30, 60]);
   sparks(x, y, 24);
   if (r.effect === 'frenzy') banner('FRENZY!', `Everything ×${R.frenzyMult} for ${R.frenzyMs * G.mods(st).viralDur / 1000}s`);
   else if (r.effect === 'storm') banner('PICK STORM!', `Picks ×${R.stormMult} for ${R.stormMs * G.mods(st).viralDur / 1000}s`);
   else banner('WINDFALL!', `+${G.fmt(r.windfall)} Hype`);
 }
 
+// A Blender picture that breaks on screen: swap the round for a drawn one, unless it has just been picked.
+$('pics').addEventListener('error', e => {
+  if (!e.target || e.target.tagName !== 'IMG') return;
+  pictureFailed(e.target.getAttribute('src'));
+  if (!busy) showRound();
+}, true);
 $('pics').addEventListener('pointerdown', e => {
   const el = e.target.closest('[data-i]');
   if (!el) return;
@@ -189,9 +291,23 @@ function hints() {
   if (G.shopUpgrades(st).length) say('upg', 'An <b>Upgrade</b> is ready. Check the Upgrades tab.');
 }
 
+// ---------- season ----------
+// Dressing by the date: a tint behind the page, a thin edge on the pictures, a few seasonal sparks and one small label.
+let season = null;
+function dressUp() {
+  const s = G.seasonAt(now());
+  if (s === season) return;
+  season = s;
+  const css = document.documentElement.style;
+  if (s) { css.setProperty('--season', s.frame); css.setProperty('--glow1', s.glow[0]); css.setProperty('--glow2', s.glow[1]); }
+  document.body.classList.toggle('seasonal', !!s);
+}
+const seasonText = s => `Picks earn ${Math.round((s.pick - 1) * 100)}% more`;
+
 // ---------- top bar and effects ----------
-let shownHype = 0;
+let shownHype = 0, streakWas = 0;
 function refreshTop() {
+  dressUp();
   const t = now();
   const m = G.mods(st);
   $('hps').textContent = G.fmt(G.hpsAt(st, t, m));
@@ -200,6 +316,8 @@ function refreshTop() {
   const nx = RANKS[r + 1];
   $('rankBar').style.width = nx ? `${(100 * (st.xp - RANKS[r].xp) / (nx.xp - RANKS[r].xp)).toFixed(1)}%` : '100%';
   const live = G.liveStreak(st, t);
+  if (!live && streakWas >= R.rollAt && !document.hidden) sfx('lost');   // a roll that ran out; a missed Sharp Eye has its own sound
+  streakWas = live;
   const cap = m.cap;
   $('streakFill').style.width = `${(100 * Math.min(live, cap) / cap).toFixed(1)}%`;
   const left = live ? Math.max(0, 1 - (t - st.lastPick) / R.streakWindowMs) : 0;
@@ -210,6 +328,7 @@ function refreshTop() {
   if (G.onRoll(st, t)) fx.push(`<span class="roll">🔥 On a roll · buildings ×${R.rollMult}</span>`);
   if (G.frenzy(st, t)) fx.push(`<span class="frenzy">⚡ Frenzy ×${R.frenzyMult} · ${Math.ceil((st.frenzyUntil - t) / 1000)}s</span>`);
   if (G.storm(st, t)) fx.push(`<span class="storm">🌪️ Pick Storm ×${R.stormMult} · ${Math.ceil((st.stormUntil - t) / 1000)}s</span>`);
+  if (season && !fx.length) fx.push(`<span class="season">${season.icon} ${season.name}</span>`);   // steps aside for anything that matters more
   const html = fx.join('');
   if ($('effects').innerHTML !== html) $('effects').innerHTML = html;
   document.body.classList.toggle('frenzy-on', G.frenzy(st, t));
@@ -259,6 +378,7 @@ function moreRows() {
   const nextAt = Math.pow(st.legacy + 1, 3) * R.rebrandAt;
   const sharpTotal = st.sharpRight + st.sharpWrong;
   return `<div class="sec"><h3>Taste Rank: ${RANKS[r].name}</h3><p>${nx ? `${st.xp} / ${nx.xp} XP to ${nx.name}. Earn XP by getting Sharp Eye rounds right.` : 'The top rank. Legendary taste.'} Each rank adds +10% Hype.</p></div>
+  ${season ? `<div class="sec"><h3>${season.icon} ${season.name}</h3><p>${seasonText(season)}. It comes round every year.</p></div>` : ''}
   <div class="sec"><h3>Stats</h3><div class="stats">
     <span>Hype this run</span><span id="s-run">${G.fmt(st.earnedRun)}</span>
     <span>Hype all time</span><span id="s-all">${G.fmt(st.earnedAll)}</span>
@@ -281,7 +401,7 @@ function renderPanel(force = false) {
   const key = tab + '|' + (tab === 'shop' ? st.owned.join(',') + st.opts.qty + BUILDINGS.map((_, i) => G.buildingVisible(st, i) ? 1 : 0).join('') + Object.keys(st.upgrades).length
     : tab === 'upgrades' ? G.shopUpgrades(st).map(u => u.id).join(',')
     : tab === 'trophies' ? G.achCount(st)
-    : `${G.rebrandGain(st)}|${st.picks >> 4}|${st.opts.muted}|${st.opts.noVibe}|${G.rank(st)}`);
+    : `${G.rebrandGain(st)}|${st.picks >> 4}|${st.opts.muted}|${st.opts.noVibe}|${G.rank(st)}|${season ? season.id : ''}`);
   if (force || key !== panelKey) {
     panelKey = key;
     $('panel').innerHTML = { shop: shopRows, upgrades: upgradeRows, trophies: trophyRows, more: moreRows }[tab]();
@@ -336,10 +456,10 @@ $('panel').addEventListener('click', e => {
   if (act) action(act.dataset.act);
 });
 function bought(el, label) {
-  sfx.buy(); buzz(8);
+  sfx(el.dataset.u !== undefined ? 'upgrade' : 'buy'); buzz(8);
   const r = el.getBoundingClientRect();
   floatText(r.left + r.width / 2, r.top + 10, label, 'good');
-  G.checkAchievements(st).forEach((a, k) => later(() => { sfx.ach(); toast(`🏆 <b>${a.name}</b> · ${a.desc} +2% Hype`); }, 200 + k * 400));
+  G.checkAchievements(st).forEach((a, k) => later(() => { sfx('ach'); toast(`🏆 <b>${a.name}</b> · ${a.desc} +2% Hype`); }, 200 + k * 400));
   hints();
   renderPanel(true);
   const again = document.querySelector(el.dataset.b !== undefined ? `[data-b="${el.dataset.b}"]` : '[data-u]');
@@ -347,7 +467,7 @@ function bought(el, label) {
   save();
 }
 function action(a) {
-  if (a === 'mute') { st.opts.muted = !st.opts.muted; $('mute').textContent = st.opts.muted ? '🔇' : '🔊'; renderPanel(true); }
+  if (a === 'mute') { st.opts.muted = !st.opts.muted; $('mute').textContent = st.opts.muted ? '🔇' : '🔊'; hushOrWake(); renderPanel(true); }
   if (a === 'vib') { st.opts.noVibe = !st.opts.noVibe; renderPanel(true); }
   if (a === 'csv') {
     const blob = new Blob([G.picksCsv(st)], { type: 'text/csv' });
@@ -368,14 +488,15 @@ function action(a) {
 function modal(html) { $('overlay').innerHTML = `<div class="card">${html}</div>`; $('overlay').classList.remove('hidden'); }
 function closeModal() { $('overlay').classList.add('hidden'); $('overlay').innerHTML = ''; }
 $('overlay').addEventListener('click', e => {
-  if (e.target.closest('[data-close]')) { closeModal(); audio(); return; }
+  if (e.target.closest('[data-close]')) { closeModal(); return; }
   const go = e.target.closest('[data-go]');
   if (!go) return;
-  if (go.dataset.go === 'start') { st.opts.seenIntro = true; save(); closeModal(); audio(); shownAt = performance.now(); }
+  if (go.dataset.go === 'start') { st.opts.seenIntro = true; save(); closeModal(); shownAt = performance.now(); }
   if (go.dataset.go === 'rebrand') {
     const g = G.rebrand(st, now());
+    streakWas = 0;
     closeModal();
-    if (g) { sfx.rank(); banner('REBRANDED!', `+${g} Legacy · +${st.legacy * 2}% Hype forever`); sparks(innerWidth / 2, innerHeight * 0.4, 30); }
+    if (g) { sfx('rebrand'); banner('REBRANDED!', `+${g} Legacy · +${st.legacy * 2}% Hype forever`); sparks(innerWidth / 2, innerHeight * 0.4, 30); }
     save(); renderPanel(true); refreshTop();
   }
   if (go.dataset.go === 'reset') { resetting = true; localStorage.removeItem(KEY); location.reload(); }
@@ -407,7 +528,12 @@ if (had && now() - st.last > 60e3) {
   if (r.got >= 1) welcomeBack(r);
 } else G.tick(st, now());
 if (!st.opts.seenIntro) intro();
-showRound();
+// Blender pictures in the very first round get a moment to arrive, so a reload shows the same pair; then play starts anyway.
+if (typeof Image !== 'undefined' && G.isRendered(G.nextPair(st))) {
+  const start = () => { if (!pair) showRound(); };
+  fetchPairs([G.nextPair(st)]).then(start);
+  setTimeout(start, 900);
+} else showRound();
 refreshTop();
 renderPanel(true);
 shownHype = st.hype;
@@ -420,6 +546,6 @@ window.addEventListener('pagehide', save);
 // For testing in the browser: __ts.st is the live save; __ts.skew(ms) moves the clock forward.
 window.__ts = {
   G, get st() { return st; }, set st(v) { st = v; save(); renderPanel(true); refreshTop(); }, save, showRound,
-  skew(ms) { skew += ms; }, get pair() { return pair; }, choose, renderPanel,
+  skew(ms) { skew += ms; }, get pair() { return pair; }, choose, renderPanel, buildSound,
   reset() { resetting = true; localStorage.removeItem(KEY); location.reload(); },
 };

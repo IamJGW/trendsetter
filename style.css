@@ -14,6 +14,13 @@ body {
 body::before { content: ''; position: fixed; inset: 0; z-index: -1; pointer-events: none;
   background: url(art3d/bg.webp) center top / cover no-repeat; transition: opacity .5s; }
 body.frenzy-on::before { opacity: .3; }
+/* A season (SEASONS in content.js): two soft lights and a few specks behind the page. */
+body.seasonal::after { content: ''; position: fixed; inset: 0; z-index: -1; pointer-events: none; opacity: .5; mix-blend-mode: screen;
+  background:
+    radial-gradient(circle at 12% 9%, var(--season) 0 2px, transparent 3px), radial-gradient(circle at 83% 5%, var(--season) 0 3px, transparent 4px),
+    radial-gradient(circle at 57% 13%, var(--season) 0 1.5px, transparent 2.5px), radial-gradient(circle at 4% 31%, var(--season) 0 2.5px, transparent 3.5px),
+    radial-gradient(circle at 97% 27%, var(--season) 0 2px, transparent 3px), radial-gradient(circle at 31% 4%, var(--season) 0 2px, transparent 3px),
+    radial-gradient(70% 38% at 8% 4%, var(--glow1), transparent 75%), radial-gradient(70% 38% at 96% 22%, var(--glow2), transparent 75%); }
 /* 3D pictures that stand in for emoji (art3d.js) */
 .p3 { display: block; width: 100%; height: 100%; object-fit: contain; pointer-events: none; filter: drop-shadow(0 2px 3px rgba(0,0,0,.35)); }
 .p3.inl { display: inline-block; width: 1.15em; height: 1.15em; vertical-align: -.2em; margin-right: .2em; }
@@ -41,6 +48,7 @@ button { font: inherit; color: inherit; background: none; border: 0; cursor: poi
 .effects .roll { background: linear-gradient(90deg, #ff7a18, #ff4f9a); }
 .effects .frenzy { background: linear-gradient(90deg, #ffc83d, #ff7a18); color: #2a1300; animation: pulse .6s infinite alternate; }
 .effects .storm { background: linear-gradient(90deg, #4fc3ff, #8a5bff); animation: pulse .6s infinite alternate; }
+.effects .season { background: rgba(255,255,255,.08); color: var(--season); font-weight: 700; }
 @keyframes pulse { to { transform: scale(1.06); } }
 
 /* stage */
@@ -61,8 +69,10 @@ button { font: inherit; color: inherit; background: none; border: 0; cursor: poi
 .pics.four { grid-template-columns: repeat(2, calc((var(--h) - 10px) / 2)); grid-auto-rows: calc((var(--h) - 10px) / 2); }
 .pic { aspect-ratio: 1; border-radius: 18px; overflow: hidden; background: var(--card); position: relative;
   box-shadow: 0 6px 18px rgba(0,0,0,.35); transition: transform .12s, opacity .15s, box-shadow .15s; animation: popin .16s ease-out; }
-.pic svg { width: 100%; height: 100%; display: block; pointer-events: none; }
+.pic svg, .pic img { width: 100%; height: 100%; display: block; pointer-events: none; }
+.pic:has(img) { padding: 0; }   /* Blender pictures fill the tile */
 .pic:active { transform: scale(.97); }
+:where(body.seasonal) .pic { box-shadow: 0 0 0 2px var(--season), 0 0 14px -2px var(--season), 0 6px 18px rgba(0,0,0,.35); }   /* the same on every side; picked, right, wrong and viral still win */
 @keyframes popin { from { transform: scale(.88); opacity: 0; } }
 .pic.chosen { transform: scale(1.06); box-shadow: 0 0 0 4px var(--gold), 0 10px 26px rgba(0,0,0,.4); }
 .pic.dropped { transform: scale(.9); opacity: .25; }
@@ -159,3 +169,10 @@ body.frenzy-on { background: radial-gradient(120% 80% at 50% 0%, #6b2a1a, var(--
 .logo-demo svg { width: 100%; height: 100%; display: block; }
 
 @media (prefers-reduced-motion: reduce) { .pic, .float, .spark, .banner, .effects span, .hype-ic { animation: none !important; transition: none !important; } }
+
+/* Phone width: everything you tap is at least 40 px tall. */
+@media (max-width: 600px) {
+  .iconbtn { width: 40px; height: 40px; flex: none; }
+  .chip, .qty button, .tabs button, .btn.small { min-height: 40px; }
+  .qty button { min-width: 44px; }
+}

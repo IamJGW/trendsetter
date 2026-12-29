@@ -1,5 +1,5 @@
 // Trendsetter rules. Pure functions over a plain save object `st`; no DOM, so jsc can test it.
-import { BUILDINGS, COST_GROWTH, RANKS, UPGRADES, ACHIEVEMENTS, RULES as R, FAMILIES, STUDIO_PAIRS } from './content.js';
+import { BUILDINGS, COST_GROWTH, RANKS, UPGRADES, ACHIEVEMENTS, RULES as R, FAMILIES, RENDERED, RENDERED_SCHEMES, STUDIO_PAIRS, SEASONS } from './content.js';
 
 export const SAVE_VERSION = 1;
 
@@ -35,6 +35,20 @@ export function newState(now, seed = (now % 2147483647) | 0) {
     opts: { muted: false, qty: 1, seenIntro: false },
   };
 }
+
+// ---------- seasons ----------
+// The season on the device's own calendar, or null. It is worked out from the date each time and never saved, so a clock
+// set forward or back only changes the dressing. A clock that was never set (1970) has no season.
+const NO_CLOCK = Date.UTC(2020, 0, 1);
+export function seasonAt(now, rows = SEASONS) {
+  if (!(now >= NO_CLOCK)) return null;
+  const d = new Date(now), day = (d.getMonth() + 1) * 100 + d.getDate();
+  return rows.find(({ from, to }) => {
+    const a = from[0] * 100 + from[1], b = to[0] * 100 + to[1];
+    return a <= b ? day >= a && day <= b : day >= a || day <= b;   // the second kind runs over New Year
+  }) || null;
+}
+export const seasonPick = now => { const s = seasonAt(now); return s ? s.pick : 1; };
 
 // ---------- modifiers ----------
 export function mods(st) {
@@ -77,14 +91,19 @@ export function hpsAt(st, now, m = mods(st)) {
 export function liveStreak(st, now) { return now - st.lastPick <= R.streakWindowMs ? st.streak : 0; }
 export function streakMult(st, now, m = mods(st)) { return 1 + R.streakStep * Math.min(liveStreak(st, now), m.cap); }
 export function pickValue(st, now, m = mods(st)) {
-  return (m.pickx * globalMult(st) + m.pickpct * hpsAt(st, now, m)) * streakMult(st, now, m) * (storm(st, now) ? R.stormMult : 1);
+  return (m.pickx * globalMult(st) + m.pickpct * hpsAt(st, now, m)) * streakMult(st, now, m) * (storm(st, now) ? R.stormMult : 1) * seasonPick(now);
 }
 
 // ---------- time ----------
 function gain(st, x) { st.hype += x; st.earnedRun += x; st.earnedAll += x; }
 // Production from st.last to now, split where Frenzy or "on a roll" ends so the rate is right in each piece.
 export function tick(st, now) {
-  if (now < st.last) st.last = now;   // clock moved back: carry on from here instead of freezing until it catches up
+  if (now < st.last) {   // clock moved back: carry on from here instead of freezing until it catches up
+    const back = st.last - now;
+    for (const k of ['frenzyUntil', 'stormUntil']) if (st[k] > st.last) st[k] -= back;   // and keep only the time an effect had left
+    if (st.lastPick > now) st.lastPick = Math.max(0, st.lastPick - back);
+    st.last = now;
+  }
   if (now <= st.last) return 0;
   const m = mods(st);
   const cuts = [st.frenzyUntil, st.lastPick + R.streakWindowMs].filter(t => t > st.last && t < now).sort((a, b) => a - b);
@@ -138,9 +157,49 @@ export function nextPair(st) {
   }
   const fam = FAMILIES[randInt(rng, 0, FAMILIES.length - 1)];
   const count = rng() < R.quadChance ? 4 : 2;
-  const base = randInt(rng, 1, 1e9);
+  return tastePair(fam.id, randInt(rng, 1, 1e9), count, viral);
+}
+function tastePair(family, base, count, viral = false) {
   const seeds = Array.from({ length: count }, (_, i) => base + i * 7919);
-  return { kind: 'taste', id: `${fam.id}:${base}:${count}`, family: fam.id, seeds, q: count === 4 ? 'Pick your favourite' : fam.q, viral };
+  const q = count === 4 ? 'Pick your favourite' : FAMILIES.find(f => f.id === family).q;
+  return { kind: 'taste', id: `${family}:${base}:${count}`, family, seeds, q, viral };
+}
+// The same pair again from the id in a save or a CSV row (taste pairs only).
+export function pairFromId(id) {
+  const [family, base, count] = String(id).split(':');
+  return FAMILIES.some(f => f.id === family) && +base > 0 && +count > 0 ? tastePair(family, +base, +count) : null;
+}
+
+// ---------- Blender picture families ----------
+export const isRendered = pair => pair.kind === 'taste' && RENDERED[pair.family] > 0;
+// Which numbered pictures a rendered pair shows: all different, and always the same for the same pair.
+export const schemeOf = n => (n + Math.floor(n / RENDERED_SCHEMES)) % RENDERED_SCHEMES;   // the colours of picture n, as mix() in picks.py
+export function variants(pair) {
+  const rng = mulberry32(hash2(pair.seeds[0], 0x3d3d));
+  const left = Array.from({ length: RENDERED[pair.family] }, (_, i) => i);
+  const used = new Set();
+  return pair.seeds.map(() => {
+    for (;;) {
+      const n = left.splice(Math.floor(rng() * left.length), 1)[0];
+      if (pair.seeds.length > 2 && used.has(schemeOf(n))) continue;   // four pictures: four colour schemes, so draw again
+      used.add(schemeOf(n));
+      return n;
+    }
+  });
+}
+// The drawn pair shown when a rendered one is not ready. It carries its own id, so the pick log says what was really on screen.
+export function drawnInstead(pair) {
+  const drawn = FAMILIES.filter(f => !RENDERED[f.id]);
+  return tastePair(drawn[pair.seeds[0] % drawn.length].id, pair.seeds[0], pair.seeds.length, pair.viral);
+}
+// Rendered pairs that could come up in the next `n` rounds, so their pictures can be fetched early. Changes nothing.
+export function comingUp(st, n) {
+  const out = [];
+  for (let k = 0; k < n; k++) {
+    const p = nextPair({ ...st, pairN: st.pairN + k, picks: st.picks + k, picksSinceViral: st.picksSinceViral + k, nextSharp: Infinity });
+    if (isRendered(p)) out.push(p);
+  }
+  return out;
 }
 
 // ---------- picking ----------

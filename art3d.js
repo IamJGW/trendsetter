@@ -1,6 +1,8 @@
 // Trendsetter 3D pictures: maps the emoji used in content.js and ui.js to the pictures in art3d/, which Blender
 // renders (tools/make_art.sh). A picture that is missing or fails to load shows the emoji instead, so the game
 // still runs without the art3d/ folder.
+import { variants } from './game.js';
+
 const bare = e => e.replace(/\uFE0F/g, '');   // the same emoji with or without its "show as picture" mark
 const RAW = {
   '👏': 'fan', '🔁': 'reposter', '✍️': 'blog', '🎙️': 'podcast', '🪧': 'billboard', '📰': 'magazine', '📺': 'tv',
@@ -25,7 +27,37 @@ export function pic(emoji, cls = '') {
 }
 export const sparkPic = i => { const [name, emoji] = SPARKS[i % SPARKS.length]; return img(sparkUrl(name), emoji, 's3'); };
 
-// Fetch every picture once at the start, so shop rows never pop in late.
+// ---------- pictures players choose between ----------
+export const pickUrl = (family, n) => `art3d/pick-${family}-${String(n).padStart(2, '0')}.webp`;
+export const pairUrls = pair => variants(pair).map(n => pickUrl(pair.family, n));
+export const pickImg = url => `<img src="${url}" alt="" draggable="false" decoding="sync">`;
+// Pictures are fetched a few rounds ahead. A rendered pair is shown only when all its pictures are here; otherwise the
+// round uses a drawn pair, so nothing pops in late and a missing file never stops play.
+const shots = new Map();   // url -> { im, state: 'wait' | 'ready' | 'failed', at }
+const RETRY_MS = 60e3;     // a failed picture (a dropped connection, say) may be asked for again after this
+function fetchShot(url) {
+  const old = shots.get(url);
+  if (old && !(old.state === 'failed' && Date.now() - old.at > RETRY_MS)) return old.done;
+  const shot = { im: new Image(), state: 'wait', at: 0 };
+  shot.done = new Promise(end => {
+    const settle = state => { shot.state = state; shot.at = Date.now(); end(); };
+    const ready = () => settle('ready');
+    shot.im.onload = () => (shot.im.decode ? shot.im.decode().then(ready, ready) : ready());
+    shot.im.onerror = () => settle('failed');
+  });
+  shots.set(url, shot);
+  shot.im.src = url;
+  return shot.done;
+}
+export function fetchPairs(pairs) {
+  if (typeof Image === 'undefined') return Promise.resolve();
+  return Promise.all(pairs.flatMap(pairUrls).map(fetchShot));
+}
+export const pairReady = pair => pairUrls(pair).every(u => shots.has(u) && shots.get(u).state === 'ready');
+export function pictureFailed(url) { const s = shots.get(url); if (s) { s.state = 'failed'; s.at = Date.now(); } }
+export const forgetPictures = () => shots.clear();   // for the tests
+
+// Fetch every shop picture once at the start, so shop rows never pop in late.
 const kept = [];
 export function preload() {
   if (typeof Image === 'undefined') return;

@@ -115,6 +115,23 @@ export const FAMILIES = [
   { id: 'poster',  q: 'Which poster grabs you?' },
   { id: 'pattern', q: 'Which pattern would you wear?' },
   { id: 'badge',   q: 'Which sticker would you keep?' },
+  { id: 'sneaker', q: 'Which sneakers would you wear?' },
+  { id: 'cake',    q: 'Which cake looks tastier?' },
+  { id: 'lamp',    q: 'Which lamp would you take home?' },
+];
+// Families that are Blender pictures (tools/blender/picks.py), and how many of each exist: art3d/pick-<family>-00.webp
+// and so on. Every saved pick points at these numbers, so never change a count or an order: add a new family instead.
+export const RENDERED = { sneaker: 24, cake: 24, lamp: 24 };
+export const RENDERED_SCHEMES = 12;   // colour schemes in each family; which picture has which is mix() in picks.py
+
+// Seasons: a little dressing by the date on the player's device, every year. `from` and `to` are [month, day], both days
+// included, and may run over New Year. Nothing about a season is saved. A new one is one more row; rows must not overlap.
+// `frame` is the edge of the pictures and `glow` the two lights behind the page. `pick` multiplies picks: keep it tiny,
+// and run tests/robot.js, which plays the pacing check inside a season too.
+export const SEASONS = [
+  { id: 'winter', name: 'Winter Glow',  icon: '❄️', from: [12, 20], to: [1, 10], frame: '#bfe6ff', glow: ['#7cc8ff', '#c9b6ff'], pick: 1.05 },
+  { id: 'spring', name: 'Spring Bloom', icon: '🌸', from: [3, 20],  to: [4, 10], frame: '#ffc9de', glow: ['#ff9ec7', '#a8e6b0'], pick: 1.05 },
+  { id: 'summer', name: 'Summer Sun',   icon: '☀️', from: [6, 20],  to: [7, 10], frame: '#ffe08a', glow: ['#ffc24d', '#ff8f6b'], pick: 1.05 },
 ];
 
 // Studio picks: real choices the studio wants answered (customer zero). Each is asked once per player.
